@@ -1,0 +1,292 @@
+services:
+  # ==========================================
+  # Apache Kafka (KRaft mode - No Zookeeper)
+  # ==========================================
+  kafka:
+    image: apache/kafka:latest
+    container_name: lol-kafka
+    user: "1000:1000"
+    hostname: kafka
+    ports:
+      - "9092:9092"
+      - "29092:29092"
+    environment:
+      # KRaft mode - no Zookeeper
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093,PLAINTEXT_INTERNAL://0.0.0.0:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092,PLAINTEXT_INTERNAL://kafka:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_INTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT_INTERNAL
+      # /var/lib/kafka/data is pre-chowned to appuser (uid=1000) in apache/kafka image
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+      # Single-node settings
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_NUM_PARTITIONS: 3
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list || exit 1
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 45s
+    networks:
+      - lol-network
+
+  # ==========================================
+  # Kafka UI - Topic Management
+  # ==========================================
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: lol-kafka-ui
+    ports:
+      - "8090:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: lol-cluster
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
+      DYNAMIC_CONFIG_ENABLED: "true"
+    depends_on:
+      kafka:
+        condition: service_healthy
+    networks:
+      - lol-network
+
+  # ==========================================
+  # Kafka Topic Initializer
+  # ==========================================
+  kafka-init:
+    image: apache/kafka:latest
+    container_name: lol-kafka-init
+    user: "1000:1000"
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command: |
+      "
+      echo 'Creating Kafka topics...'
+      /opt/kafka/bin/kafka-topics.sh --create --if-not-exists --bootstrap-server kafka:29092 --partitions 6 --replication-factor 1 --topic match-events
+      /opt/kafka/bin/kafka-topics.sh --create --if-not-exists --bootstrap-server kafka:29092 --partitions 6 --replication-factor 1 --topic gold-updates
+      /opt/kafka/bin/kafka-topics.sh --create --if-not-exists --bootstrap-server kafka:29092 --partitions 6 --replication-factor 1 --topic kill-events
+      /opt/kafka/bin/kafka-topics.sh --create --if-not-exists --bootstrap-server kafka:29092 --partitions 3 --replication-factor 1 --topic match-aggregated
+      /opt/kafka/bin/kafka-topics.sh --create --if-not-exists --bootstrap-server kafka:29092 --partitions 3 --replication-factor 1 --topic win-probability
+      echo 'All topics created successfully!'
+      /opt/kafka/bin/kafka-topics.sh --list --bootstrap-server kafka:29092
+      "
+    networks:
+      - lol-network
+
+  # ==========================================
+  # ClickHouse - OLAP Data Warehouse
+  # ==========================================
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.1
+    container_name: lol-clickhouse
+    ports:
+      - "8123:8123"   # HTTP interface
+      - "9000:9000"   # Native TCP
+    volumes:
+      - clickhouse-data:/var/lib/clickhouse
+      - ./clickhouse-init:/docker-entrypoint-initdb.d
+    environment:
+      CLICKHOUSE_DB: lol_telemetry
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_PASSWORD: clickhouse123
+    healthcheck:
+      test: wget --no-verbose --tries=1 --spider http://localhost:8123/ping || exit 1
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks:
+      - lol-network
+
+  # ==========================================
+  # PostgreSQL - Metadata Storage
+  # ==========================================
+  postgres:
+    image: postgres:16-alpine
+    container_name: lol-postgres
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_DB: lol_metadata
+      POSTGRES_USER: lol_user
+      POSTGRES_PASSWORD: lol_pass_2024
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: pg_isready -U lol_user -d lol_metadata
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - lol-network
+
+  # ==========================================
+  # LocalStack - AWS Services Emulation
+  # ==========================================
+  localstack:
+    image: localstack/localstack:3.2
+    container_name: lol-localstack
+    ports:
+      - "4566:4566"    # LocalStack Gateway
+    environment:
+      SERVICES: s3,dynamodb
+      DEFAULT_REGION: ap-northeast-2
+      DOCKER_HOST: unix:///var/run/docker.sock
+    volumes:
+      - localstack-data:/var/lib/localstack
+      - /var/run/docker.sock:/var/run/docker.sock
+    healthcheck:
+      test: awslocal s3 ls || exit 1
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks:
+      - lol-network
+
+  # ==========================================
+  # LocalStack Init - Create S3 Bucket & Upload Sample Data
+  # ==========================================
+  localstack-init:
+    image: localstack/localstack:3.2
+    container_name: lol-localstack-init
+    depends_on:
+      localstack:
+        condition: service_healthy
+    environment:
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      AWS_DEFAULT_REGION: ap-northeast-2
+    volumes:
+      - ./data/sample-matches:/tmp/sample-matches:ro
+    entrypoint: ["/bin/sh", "-c"]
+    command: |
+      "
+      echo 'Waiting for LocalStack to be ready...'
+      until awslocal --endpoint-url=http://localstack:4566 s3 ls > /dev/null 2>&1; do
+        sleep 2
+      done
+      echo 'Creating S3 bucket: lol-telemetry-data'
+      awslocal --endpoint-url=http://localstack:4566 s3 mb s3://lol-telemetry-data --region ap-northeast-2 || echo 'Bucket already exists'
+      echo 'Uploading extracted match timeline (standard Riot API format)...'
+      if [ -f /tmp/sample-matches/match_timeline_KR_8195676364.json ]; then
+        awslocal --endpoint-url=http://localstack:4566 s3 cp /tmp/sample-matches/match_timeline_KR_8195676364.json s3://lol-telemetry-data/raw/lck/2024/match_timeline_KR_8195676364.json
+      else
+        awslocal --endpoint-url=http://localstack:4566 s3 cp /tmp/sample-matches/match_timeline_sample.json s3://lol-telemetry-data/raw/lck/2024/match_timeline_sample.json
+      fi
+      echo 'S3 init complete. Files in bucket:'
+      awslocal --endpoint-url=http://localstack:4566 s3 ls s3://lol-telemetry-data/raw/lck/2024/
+      "
+    networks:
+      - lol-network
+
+  # ==========================================
+  # Ingestion Service - Spring Boot
+  # ==========================================
+  ingestion-service:
+    build:
+      context: ./ingestion-service
+      dockerfile: Dockerfile
+    image: lol-ingestion-service:latest
+    container_name: lol-ingestion-service
+    ports:
+      - "8081:8081"
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      AWS_REGION: ap-northeast-2
+      AWS_S3_ENDPOINT: http://localstack:4566
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      S3_BUCKET_NAME: lol-telemetry-data
+      AWS_DYNAMODB_ENDPOINT: http://localstack:4566
+      DYNAMODB_TABLE_NAME: match-processing-status
+      RIOT_API_KEY: ${RIOT_API_KEY:-RGAPI-placeholder}
+      SIMULATOR_SPEED: "10.0"
+    depends_on:
+      kafka:
+        condition: service_healthy
+      localstack:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+      localstack-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: wget --no-verbose --tries=1 --spider http://localhost:8081/actuator/health || exit 1
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+    restart: on-failure
+    networks:
+      - lol-network
+
+  # ==========================================
+  # Stream Processor - Flink (embedded)
+  # ==========================================
+  stream-processor:
+    build:
+      context: ./stream-processor
+      dockerfile: Dockerfile
+    image: lol-stream-processor:latest
+    container_name: lol-stream-processor
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      CLICKHOUSE_URL: jdbc:clickhouse://clickhouse:8123/lol_telemetry
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_PASSWORD: clickhouse123
+    depends_on:
+      kafka:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+    volumes:
+      - flink-checkpoints:/tmp/flink-checkpoints
+    restart: on-failure
+    networks:
+      - lol-network
+
+  # ==========================================
+  # Grafana - Visualization Dashboard
+  # ==========================================
+  grafana:
+    image: grafana/grafana:10.3.1
+    container_name: lol-grafana
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin123
+      GF_INSTALL_PLUGINS: grafana-clickhouse-datasource
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    networks:
+      - lol-network
+
+volumes:
+  kafka-data:
+  clickhouse-data:
+  postgres-data:
+  localstack-data:
+  grafana-data:
+  flink-checkpoints:
+
+networks:
+  lol-network:
+    driver: bridge

@@ -1,0 +1,120 @@
+server:
+  port: 8081
+
+spring:
+  application:
+    name: lol-ingestion-service
+
+  # ==========================================
+  # Kafka Producer Configuration
+  # ==========================================
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      acks: all
+      retries: 3
+      properties:
+        enable.idempotence: true
+        max.in.flight.requests.per.connection: 5
+        delivery.timeout.ms: 120000
+        request.timeout.ms: 30000
+        linger.ms: 5
+        batch.size: 16384
+        buffer.memory: 33554432
+        compression.type: snappy
+
+  jackson:
+    default-property-inclusion: non_null
+    deserialization:
+      fail-on-unknown-properties: false
+
+# ==========================================
+# AWS / LocalStack Configuration
+# ==========================================
+aws:
+  region: ${AWS_REGION:ap-northeast-2}
+  s3:
+    endpoint: ${AWS_S3_ENDPOINT:http://localhost:4566}
+    bucket: ${S3_BUCKET_NAME:lol-telemetry-data}
+  dynamodb:
+    endpoint: ${AWS_DYNAMODB_ENDPOINT:http://localhost:4566}
+    table: ${DYNAMODB_TABLE_NAME:match-processing-status}
+
+# ==========================================
+# Riot API Configuration
+# ==========================================
+riot:
+  api:
+    key: ${RIOT_API_KEY:RGAPI-11b45e53-c84f-4f63-865e-57e6c41d060f}
+    base-url: https://asia.api.riotgames.com
+    region-url: https://kr.api.riotgames.com
+
+# ==========================================
+# Kafka Topic Names
+# ==========================================
+kafka:
+  topics:
+    match-events: match-events
+    gold-updates: gold-updates
+    kill-events: kill-events
+    match-aggregated: match-aggregated
+    win-probability: win-probability
+
+# ==========================================
+# Match Simulator Configuration
+# ==========================================
+simulator:
+  speed-multiplier: ${SIMULATOR_SPEED:10.0}
+  enabled: ${SIMULATOR_ENABLED:true}
+  source: ${DATA_SOURCE:s3}
+
+# ==========================================
+# Resilience4j Configuration
+# ==========================================
+resilience4j:
+  retry:
+    instances:
+      riotApi:
+        max-attempts: 3
+        wait-duration: 2s
+        enable-exponential-backoff: true
+        exponential-backoff-multiplier: 2
+        retry-exceptions:
+          - java.io.IOException
+          - java.util.concurrent.TimeoutException
+          - org.springframework.web.reactive.function.client.WebClientResponseException$TooManyRequests
+      s3Fetch:
+        max-attempts: 5
+        wait-duration: 1s
+        enable-exponential-backoff: true
+        exponential-backoff-multiplier: 1.5
+  ratelimiter:
+    instances:
+      riotApi:
+        limit-for-period: 20
+        limit-refresh-period: 1s
+        timeout-duration: 5s
+
+# ==========================================
+# Logging
+# ==========================================
+logging:
+  level:
+    root: INFO
+    com.lol.telemetry: DEBUG
+    org.apache.kafka: WARN
+    org.springframework.kafka: INFO
+
+# ==========================================
+# Actuator
+# ==========================================
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,kafka
+  endpoint:
+    health:
+      show-details: always

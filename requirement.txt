@@ -1,0 +1,34 @@
+PROJECT: LoL Esports Real-time Telemetry & Win-Probability Pipeline
+1. Tổng quan dự án (Project Overview)
+Hệ thống Data Pipeline hiệu năng cao được thiết kế để thu thập, xử lý và phân tích dữ liệu telemetry từ các trận đấu Liên Minh Huyền Thoại chuyên nghiệp (LCK). 
+Dự án tập trung vào việc mô phỏng luồng dữ liệu thời gian thực (Real-time) từ hàng nghìn sự kiện mỗi giây để tính toán chênh lệch vàng (Gold Lead), quản lý ngưỡng sức mạnh (Power Spikes) và dự đoán tỷ lệ thắng với độ trễ cực thấp (< 200ms).
+
+2. Danh mục công nghệ (Tech Stack)
+Thành phần,Công nghệ sử dụng
+Ngôn ngữ & Framework,"Java 21, Spring Boot 3.x"
+Hệ thống Streaming,"Apache Kafka, Spring Kafka"
+Xử lý luồng (Processing),"Apache Flink (hoặc Spark Streaming), Jackson (JSON Parsing)"
+Lưu trữ (Storage),"PostgreSQL (Metadata), ClickHouse (OLAP - Big Data storage)"
+Hạ tầng & Cloud (IaC),"Terraform, LocalStack (AWS S3, DynamoDB, RDS), Docker"
+Trực quan hóa,Grafana Dashboard
+Kiểm thử (SQA),"JUnit 5, Resilience4j (Retry/Rate Limiter)"
+
+3. Kiến trúc hệ thống & Tính năng chính
+Real-time Data Simulation: Xây dựng bộ Simulator bằng Java bóc tách các file JSON Timeline (Match-V5) khổng lồ từ Riot API, thực hiện "phát lại" sự kiện vào Kafka dựa trên chính xác timestamp trong trận đấu.
+
+Infrastructure as Code (IaC): Sử dụng Terraform để tự động hóa việc khởi tạo hạ tầng trên LocalStack, giúp môi trường phát triển nhất quán hoàn toàn với môi trường Cloud AWS (S3 Data Lake, DynamoDB).
+
+Event-Driven Transformation: Bóc tách cấu trúc dữ liệu lồng nhau phức tạp của Riot, thực hiện Aggregation (tổng hợp) để trích xuất các chỉ số "nóng" như: Gold Differential per second và Kill Participation.
+
+Data Quality & SQA Focus: Áp dụng cơ chế Validation nghiêm ngặt để lọc dữ liệu nhiễu (Data Cleansing) và triển khai Idempotent Producer để đảm bảo tính toàn vẹn của dữ liệu trong điều kiện mạng không ổn định.
+
+Modern Data Warehouse: Tích hợp ClickHouse để lưu trữ và truy vấn OLAP, cho phép phân tích hàng triệu sự kiện lịch sử từ nhiều mùa giải LCK với tốc độ tính bằng mili giây.
+
+4. Luồng xử lý dữ liệu (The Pipeline Flow)
+Ingestion: Java Worker lấy dữ liệu từ S3 (LocalStack) hoặc Riot API -> Kiểm tra tính hợp lệ (Validation).
+
+Streaming: Đẩy dữ liệu vào các Kafka Topics được phân vùng (Partitioned) để tối ưu khả năng song song hóa.
+
+Analytics: Bộ xử lý luồng tính toán tỷ lệ thắng và chênh lệch vàng ngay khi dữ liệu đang "chảy" qua.
+
+Sink & Serve: Dữ liệu sau xử lý được đẩy vào ClickHouse và hiển thị trực tiếp lên Grafana Dashboard.
